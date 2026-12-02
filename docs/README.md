@@ -91,6 +91,51 @@ Future versions may incorporate additional technologies as the project grows.
 
 ---
 
+## Backup and Restore
+
+Backups are JSON files containing the 32 supported local storage keys. Version 2
+preserves whether each key was absent as well as its exact stored value.
+Backup and restore activity timestamps remain local and are not included.
+
+Restore validates the file before changing storage. Restoring version 2 replaces
+the supported keys, including removing keys that were absent in the backup.
+Version 1 backups remain supported; they restore their original 22 keys and leave
+the five compatibility profile keys unchanged. The five other keys are reset to
+their application defaults: unrecorded CPAP supplies, built-in exercise types,
+empty food references and hidden-medication list, and no diary draft. Existing
+values for these five keys are removed, including any unfinished draft.
+
+If a storage write fails, restore attempts to roll back the changes and reports
+if recovery is incomplete. After restore, the application reloads and may
+initialize or normalize values as it normally does; for example, it recreates
+default exercise types if that key is absent.
+
+Validation checks the backup structure, stored data types, and critical record
+shapes and dates used during startup. It does not validate every field or clinical
+value. A backup cannot be created or restored if stored data fails these checks.
+The five read-only compatibility keys accept any valid JSON value.
+
+Flat and grouped nutrition history is left unchanged during initialization.
+Grouped records retain parent metadata and totals, but calculations use child
+entries only because the parent totals' relationship to them is unknown. Dates
+are validated per entry, including child dates and parent-date fallback.
+Nutrition values must be finite non-negative numbers or decimal numeric strings;
+invalid or conflicting aliases, ambiguous groups, and numbers that cannot be
+safely round-tripped or summed are rejected before restore changes storage, as
+are backups with duplicate JSON fields. If stored nutrition history already
+contains an invalid entry, the Nutrition card enters read-only mode: the stored
+data is never changed, invalid entries are excluded from totals, a notice is
+shown, and logging, editing, and deleting nutrition entries is turned off while
+the rest of the card stays usable. Restore a valid backup or correct the data
+to leave read-only mode. History and daily totals are rounded to one decimal
+for display only; stored values keep full precision and calculations use
+JavaScript numbers. Some older backups may require correction before they can
+be restored.
+
+Backups can contain sensitive personal information. Store them securely.
+
+---
+
 ## Project Documentation
 
 Project documentation is maintained separately to keep the codebase organized.
