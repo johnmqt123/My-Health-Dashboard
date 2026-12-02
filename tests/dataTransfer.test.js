@@ -300,7 +300,10 @@ function initializeNutrition(harness) {
         "nutritionDayDetailContent", "nutritionLogFoodButton", "nutritionHistoryButton",
         "nutritionGoalsReferenceButton", "nutritionFoodReferenceButton",
         "nutritionCaloriesValue", "nutritionProteinValue", "nutritionCarbsValue",
-        "nutritionFatValue"
+        "nutritionFatValue", "nutritionFoodReferenceList", "nutritionFoodReferenceNameInput",
+        "nutritionFoodReferenceServingAmountInput", "nutritionFoodReferenceServingUnitInput",
+        "nutritionFoodReferenceCaloriesInput", "nutritionFoodReferenceProteinInput",
+        "nutritionFoodReferenceCarbsInput", "nutritionFoodReferenceFormTitle", "saveNutritionFoodReferenceBtn"
     ]) {
         let value = "";
         elements[id] = {
@@ -395,9 +398,230 @@ function initializeNutrition(harness) {
                     return selector === `.nutrition-entry-${action}-button` ? button : null;
                 } }
             });
+        },
+        clickFoodReference(action, key) {
+            const row = { getAttribute() { return key; } };
+            elements.nutritionFoodReferenceList.listeners.click({
+                target: { closest(selector) {
+                    if (selector === ".nutrition-food-reference-row") return row;
+                    return selector === `.nutrition-food-reference-${action}` ? {} : null;
+                } }
+            });
         }
     };
 }
+
+for (const invalidHistory of [false, true]) {
+    const mode = invalidHistory ? "read-only" : "normal";
+    const initialReferences = [
+        { id: "synthetic-b", name: "Synthetic B", serving: { amount: 2, unit: "cup" }, calories: 123, protein: 4, carbs: 5 },
+        { id: "synthetic-a", name: "Synthetic A", serving: { amount: 1, unit: "piece" }, calories: 45, protein: 6, carbs: 7 }
+    ];
+    const initialValues = {
+        nutritionFoodReference: JSON.stringify(initialReferences),
+        ...(invalidHistory ? { nutritionHistory: '[{"date":"invalid","calories":1}]' } : {})
+    };
+
+    test(`${mode} nutrition loads saved food references and preserves them when adding`, () => {
+        const harness = createHarness(initialValues);
+        const nutrition = initializeNutrition(harness);
+        assert.equal(harness.localStorage.getItem("nutritionFoodReference"), initialValues.nutritionFoodReference);
+        nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+        const list = nutrition.elements.nutritionFoodReferenceList;
+        assert.match(list.innerHTML, /Synthetic A/);
+        assert.match(list.innerHTML, /Synthetic B/);
+        assert.ok(list.innerHTML.indexOf("Synthetic A") < list.innerHTML.indexOf("Synthetic B"));
+
+        nutrition.elements.nutritionFoodReferenceNameInput.value = "Synthetic C";
+        nutrition.elements.nutritionFoodReferenceServingAmountInput.value = "3";
+        nutrition.elements.nutritionFoodReferenceServingUnitInput.value = "serving";
+        nutrition.elements.nutritionFoodReferenceCaloriesInput.value = "90";
+        nutrition.elements.nutritionFoodReferenceProteinInput.value = "8";
+        nutrition.elements.nutritionFoodReferenceCarbsInput.value = "9";
+        nutrition.elements.saveNutritionFoodReferenceBtn.listeners.click();
+
+        const saved = JSON.parse(harness.localStorage.getItem("nutritionFoodReference"));
+        assert.equal(saved.length, 3);
+        assert.deepEqual(saved.slice(0, 2), [initialReferences[1], initialReferences[0]]);
+        assert.deepEqual({ ...saved[2], id: "generated" }, {
+            id: "generated", name: "Synthetic C", serving: { amount: 3, unit: "serving" },
+            calories: 90, protein: 8, carbs: 9
+        });
+        assert.ok(saved[2].id);
+        const reloaded = initializeNutrition(harness);
+        reloaded.elements.nutritionFoodReferenceButton.listeners.click();
+        for (const name of ["Synthetic A", "Synthetic B", "Synthetic C"]) {
+            assert.ok(reloaded.elements.nutritionFoodReferenceList.innerHTML.includes(name), name);
+        }
+    });
+
+    test(`${mode} nutrition deletes one saved food reference without losing the others`, () => {
+        const harness = createHarness(initialValues);
+        const nutrition = initializeNutrition(harness);
+        nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+        nutrition.clickFoodReference("delete", "1");
+        assert.deepEqual(JSON.parse(harness.localStorage.getItem("nutritionFoodReference")), [initialReferences[0]]);
+        assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /Synthetic B/);
+        assert.doesNotMatch(nutrition.elements.nutritionFoodReferenceList.innerHTML, /Synthetic A/);
+        const reloaded = initializeNutrition(harness);
+        reloaded.elements.nutritionFoodReferenceButton.listeners.click();
+        assert.match(reloaded.elements.nutritionFoodReferenceList.innerHTML, /Synthetic B/);
+        assert.doesNotMatch(reloaded.elements.nutritionFoodReferenceList.innerHTML, /Synthetic A/);
+    });
+}
+
+for (const invalidHistory of [false, true]) {
+    const mode = invalidHistory ? "read-only" : "normal";
+    test(`${mode} nutrition preserves reference metadata through restore, add, edit, delete and reload`, () => {
+        const references = [
+            {
+                id: "duplicate", name: "Synthetic A",
+                serving: { amount: "1.000000000000000001", unit: "cup", extra: { synthetic: true } },
+                calories: "12.000000000000000001", protein: 3, carbs: 4,
+                extra: { nested: ["keep", { value: 42 }] },
+                ...JSON.parse('{"__proto__":{"retained":true}}')
+            },
+            { id: "duplicate", name: "Synthetic B", serving: { amount: 2, unit: "piece", label: "keep" }, calories: 5, protein: 6, carbs: 7 },
+            { name: "Synthetic C", serving: { amount: 1, unit: "serving" }, calories: 8, protein: 9, carbs: 10, extra: "keep" }
+        ];
+        const raw = JSON.stringify(references);
+        const backup = createHarness({ nutritionFoodReference: raw }).api.createBackup();
+        const harness = createHarness();
+        assert.equal(harness.api.restoreBackupText(JSON.stringify(backup)).valid, true);
+        if (invalidHistory) harness.localStorage.setItem("nutritionHistory", '[{"date":"invalid","calories":1}]');
+        const historyBefore = harness.localStorage.getItem("nutritionHistory");
+        let nutrition = initializeNutrition(harness);
+        assert.equal(harness.localStorage.getItem("nutritionFoodReference"), raw);
+        nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+        for (const name of ["Synthetic A", "Synthetic B", "Synthetic C"]) {
+            assert.ok(nutrition.elements.nutritionFoodReferenceList.innerHTML.includes(name), name);
+        }
+
+        nutrition.elements.nutritionFoodReferenceNameInput.value = "Synthetic D";
+        nutrition.elements.nutritionFoodReferenceServingAmountInput.value = "3";
+        nutrition.elements.nutritionFoodReferenceServingUnitInput.value = "serving";
+        nutrition.elements.nutritionFoodReferenceCaloriesInput.value = "11";
+        nutrition.elements.nutritionFoodReferenceProteinInput.value = "12";
+        nutrition.elements.nutritionFoodReferenceCarbsInput.value = "13";
+        nutrition.elements.saveNutritionFoodReferenceBtn.listeners.click();
+        let saved = JSON.parse(harness.localStorage.getItem("nutritionFoodReference"));
+        assert.deepEqual(saved.slice(0, 3), references);
+
+        nutrition.clickFoodReference("edit", "0");
+        nutrition.elements.nutritionFoodReferenceNameInput.value = "Synthetic A edited";
+        nutrition.elements.nutritionFoodReferenceProteinInput.value = "7";
+        nutrition.elements.saveNutritionFoodReferenceBtn.listeners.click();
+        references[0].name = "Synthetic A edited";
+        references[0].protein = 7;
+        saved = JSON.parse(harness.localStorage.getItem("nutritionFoodReference"));
+        assert.deepEqual(saved.slice(0, 3), references);
+        nutrition.clickFoodReference("delete", "1");
+        saved = JSON.parse(harness.localStorage.getItem("nutritionFoodReference"));
+        assert.deepEqual(saved.slice(0, 2), [references[0], references[2]]);
+        assert.equal(saved[2].name, "Synthetic D");
+        assert.equal(harness.localStorage.getItem("nutritionHistory"), historyBefore);
+
+        nutrition = initializeNutrition(harness);
+        nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+        assert.equal(harness.localStorage.getItem("nutritionHistory"), historyBefore);
+        assert.deepEqual(JSON.parse(harness.localStorage.getItem("nutritionFoodReference")), saved);
+        assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /Synthetic A edited/);
+        assert.doesNotMatch(nutrition.elements.nutritionFoodReferenceList.innerHTML, /Synthetic B/);
+        assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /Synthetic C/);
+        assert.equal(createHarness({ nutritionFoodReference: harness.localStorage.getItem("nutritionFoodReference") })
+            .api.createBackup().data.nutritionFoodReference.rawValue, harness.localStorage.getItem("nutritionFoodReference"));
+    });
+}
+
+test("invalid or unsafe food references are preserved and block writes independently of nutrition history", () => {
+    const invalidValues = [
+        "",
+        '{"malformed":',
+        '{"not":"an array"}',
+        '[{"name":"synthetic","serving":{"amount":0}}]',
+        '[{"name":"synthetic","serving":{"amount":1},"calories":"bad"}]',
+        '[{"name":"synthetic","serving":{"amount":1},"protein":-1}]',
+        '[{"name":"synthetic","serving":{"amount":1},"carbs":null}]',
+        '[{"name":"synthetic","serving":{"amount":1,"unit":{}}}]',
+        '[{"name":"synthetic","serving":{"amount":1}},null]',
+        '[{"name":"synthetic","serving":{"amount":1},"extra":123.1234567890123456789}]',
+        '[{"name":"synthetic","serving":{"amount":1},"extra":{"key":1,"key":2}}]'
+    ];
+    for (const invalidHistory of [false, true]) {
+        for (const raw of invalidValues) {
+            const history = invalidHistory ? '[{"date":"invalid","calories":1}]' : "[]";
+            const harness = createHarness({ nutritionFoodReference: raw, nutritionHistory: history });
+            const nutrition = initializeNutrition(harness);
+            nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+            assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /cannot be changed safely/);
+            assert.equal(nutrition.elements.saveNutritionFoodReferenceBtn.disabled, true);
+            nutrition.elements.saveNutritionFoodReferenceBtn.listeners.click();
+            nutrition.clickFoodReference("delete", "0");
+            assert.equal(harness.localStorage.getItem("nutritionFoodReference"), raw);
+            assert.equal(harness.localStorage.getItem("nutritionHistory"), history);
+            assert.equal(nutrition.elements.nutritionLogFoodButton.disabled === true, invalidHistory);
+        }
+    }
+});
+
+test("accepted version 2 unsafe reference metadata remains intact and write-protected after restore", () => {
+    const raw = '[{"name":"synthetic","serving":{"amount":1},"extra":123.1234567890123456789}]';
+    const backup = createHarness({ nutritionFoodReference: raw }).api.createBackup();
+    const destination = createHarness();
+    assert.equal(destination.api.restoreBackupText(JSON.stringify(backup)).valid, true);
+    const nutrition = initializeNutrition(destination);
+    nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+    assert.equal(nutrition.elements.saveNutritionFoodReferenceBtn.disabled, true);
+    assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /original data has been preserved/);
+    assert.equal(destination.localStorage.getItem("nutritionFoodReference"), raw);
+    assert.equal(destination.api.createBackup().data.nutritionFoodReference.rawValue, raw);
+});
+
+test("imprecise food reference input is rejected without changing saved records", () => {
+    const raw = '[{"name":"synthetic","serving":{"amount":1},"calories":1}]';
+    const harness = createHarness({ nutritionFoodReference: raw });
+    const nutrition = initializeNutrition(harness);
+    nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+    nutrition.elements.nutritionFoodReferenceNameInput.value = "new synthetic";
+    nutrition.elements.nutritionFoodReferenceServingAmountInput.value = "1";
+    nutrition.elements.nutritionFoodReferenceServingUnitInput.value = "serving";
+    nutrition.elements.nutritionFoodReferenceCaloriesInput.value = "1.000000000000000001";
+    nutrition.elements.nutritionFoodReferenceProteinInput.value = "0";
+    nutrition.elements.nutritionFoodReferenceCarbsInput.value = "0";
+    nutrition.elements.saveNutritionFoodReferenceBtn.listeners.click();
+    assert.equal(harness.localStorage.getItem("nutritionFoodReference"), raw);
+    assert.match(harness.alerts[0], /precisely representable/);
+});
+
+test("failed food reference writes preserve saved data and leave the current list usable", () => {
+    const raw = '[{"name":"synthetic","serving":{"amount":1},"calories":1}]';
+    const harness = createHarness({ nutritionFoodReference: raw });
+    const nutrition = initializeNutrition(harness);
+    nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+    harness.failure = (operation, key) => {
+        if (operation === "set" && key === "nutritionFoodReference") throw new Error("synthetic storage failure");
+    };
+    nutrition.clickFoodReference("delete", "0");
+    assert.equal(harness.localStorage.getItem("nutritionFoodReference"), raw);
+    assert.match(harness.alerts[0], /could not be saved/);
+    assert.match(nutrition.elements.nutritionFoodReferenceList.innerHTML, /synthetic/);
+    harness.failure = null;
+    nutrition.clickFoodReference("delete", "0");
+    assert.equal(harness.localStorage.getItem("nutritionFoodReference"), "[]");
+});
+
+test("external food reference changes prevent stale writes", () => {
+    const original = '[{"name":"synthetic","serving":{"amount":1},"calories":1}]';
+    const changed = '[{"name":"other synthetic","serving":{"amount":1},"calories":2}]';
+    const harness = createHarness({ nutritionFoodReference: original });
+    const nutrition = initializeNutrition(harness);
+    nutrition.elements.nutritionFoodReferenceButton.listeners.click();
+    harness.localStorage.setItem("nutritionFoodReference", changed);
+    nutrition.clickFoodReference("delete", "0");
+    assert.equal(harness.localStorage.getItem("nutritionFoodReference"), changed);
+    assert.match(harness.alerts[0], /changed outside this page/);
+    assert.equal(nutrition.elements.saveNutritionFoodReferenceBtn.disabled, true);
+});
 
 for (const version of [1, 2]) {
     test(`version ${version} preserves grouped nutrition through reload, edit, and deletion`, () => {

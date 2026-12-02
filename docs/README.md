@@ -132,6 +132,12 @@ for display only; stored values keep full precision and calculations use
 JavaScript numbers. Some older backups may require correction before they can
 be restored.
 
+Food Reference displays use a validated view while retaining the original saved
+fields, including additional metadata. If saved references contain invalid or
+unsafe data, Food Reference changes are blocked and the original data is left
+untouched. Restore a valid backup or correct the data, then reload. This protection
+is independent of Nutrition history read-only mode.
+
 Backups can contain sensitive personal information. Store them securely.
 
 ---

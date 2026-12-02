@@ -91,7 +91,10 @@
         "cup", "tablespoon", "teaspoon", "ounce", "gram", "piece", "stick", "cracker", "slice", "serving", "other"
     ];
     let nutritionFoodReferences = [];
-    let editingNutritionFoodReferenceId = null;
+    let nutritionFoodReferenceRaw = null;
+    let nutritionFoodReferenceReadOnly = false;
+    let nutritionFoodReferenceKeyCounter = 0;
+    let editingNutritionFoodReferenceKey = null;
 
     const nutritionGoalsReferenceStorageKey = "nutritionGoalsReference";
     const nutritionGoalsReferenceSchema = {
@@ -382,51 +385,99 @@
     }
 
     function normalizeNutritionFoodReference(item) {
-        if (!item || typeof item !== "object") {
+        if (!item || typeof item !== "object" || Array.isArray(item) ||
+            typeof item.name !== "string" || !item.name.trim() ||
+            !item.serving || typeof item.serving !== "object" || Array.isArray(item.serving)) {
             return null;
         }
 
-        const name = getTrimmedTextOrEmpty(item.name);
+        const amountKey = nutritionNumberKey(item.serving.amount);
+        if (amountKey === null || Number(item.serving.amount) <= 0 ||
+            (item.serving.unit !== undefined && typeof item.serving.unit !== "string") ||
+            ["calories", "protein", "carbs"].some(function (key) {
+                return Object.prototype.hasOwnProperty.call(item, key) && nutritionNumberKey(item[key]) === null;
+            })) {
+            return null;
+        }
+
         const unit = nutritionFoodReferenceServingUnits.indexOf(item.serving && item.serving.unit) >= 0
             ? item.serving.unit
             : "other";
-        const amount = getNumberOrNull(item.serving && item.serving.amount);
-        if (!name || amount === null || amount <= 0) {
-            return null;
-        }
 
         return {
-            id: getTrimmedTextOrEmpty(item.id) || createNutritionEntryId(),
-            name: name,
+            name: item.name.trim(),
             serving: {
-                amount: amount,
+                amount: Number(item.serving.amount),
                 unit: unit
             },
-            calories: Math.max(0, getNumber(item.calories)),
-            protein: Math.max(0, getNumber(item.protein)),
-            carbs: Math.max(0, getNumber(item.carbs))
+            calories: item.calories === undefined ? 0 : Number(item.calories),
+            protein: item.protein === undefined ? 0 : Number(item.protein),
+            carbs: item.carbs === undefined ? 0 : Number(item.carbs)
         };
     }
 
     function loadNutritionFoodReferences() {
-        const stored = loadData(nutritionFoodReferenceStorageKey, []);
-        return Array.isArray(stored)
-            ? stored.map(normalizeNutritionFoodReference).filter(function (item) { return !!item; })
-            : [];
+        nutritionFoodReferenceRaw = localStorage.getItem(nutritionFoodReferenceStorageKey);
+        nutritionFoodReferenceReadOnly = false;
+        let stored = [];
+        if (nutritionFoodReferenceRaw !== null) {
+            try {
+                stored = JSON.parse(nutritionFoodReferenceRaw);
+            } catch (error) {
+                if (!(error instanceof SyntaxError)) throw error;
+                nutritionFoodReferenceReadOnly = true;
+                return [];
+            }
+            if (hasUnsafeJsonNumbers(nutritionFoodReferenceRaw) ||
+                hasDuplicateJsonKeys(nutritionFoodReferenceRaw)) {
+                nutritionFoodReferenceReadOnly = true;
+                return [];
+            }
+        }
+        if (stored === null) stored = [];
+        if (!Array.isArray(stored)) {
+            nutritionFoodReferenceReadOnly = true;
+            return [];
+        }
+        const references = stored.map(function (original) {
+            return {
+                key: String(nutritionFoodReferenceKeyCounter++),
+                original: original,
+                view: normalizeNutritionFoodReference(original)
+            };
+        });
+        nutritionFoodReferenceReadOnly = references.some(function (reference) { return !reference.view; });
+        return nutritionFoodReferenceReadOnly ? [] : references;
     }
 
-    function saveNutritionFoodReferences() {
-        saveData(nutritionFoodReferenceStorageKey, nutritionFoodReferences);
+    function saveNutritionFoodReferences(references) {
+        if (nutritionFoodReferenceReadOnly) return false;
+        if (localStorage.getItem(nutritionFoodReferenceStorageKey) !== nutritionFoodReferenceRaw) {
+            nutritionFoodReferenceReadOnly = true;
+            renderNutritionFoodReferences();
+            window.alert("Food references changed outside this page. Reload before making changes; no food references were changed.");
+            return false;
+        }
+        const raw = JSON.stringify(references.map(function (reference) { return reference.original; }));
+        try {
+            localStorage.setItem(nutritionFoodReferenceStorageKey, raw);
+        } catch (error) {
+            window.alert("Food references could not be saved. Existing data was not changed.");
+            return false;
+        }
+        nutritionFoodReferenceRaw = raw;
+        nutritionFoodReferences = references;
+        return true;
     }
 
     function sortNutritionFoodReferences() {
         nutritionFoodReferences.sort(function (left, right) {
-            return left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+            return left.view.name.localeCompare(right.view.name, undefined, { sensitivity: "base" });
         });
     }
 
     function resetNutritionFoodReferenceForm() {
-        editingNutritionFoodReferenceId = null;
+        editingNutritionFoodReferenceKey = null;
         if (nutritionFoodReferenceFormTitle) nutritionFoodReferenceFormTitle.textContent = "Add Food Reference";
         if (nutritionFoodReferenceNameInput) nutritionFoodReferenceNameInput.value = "";
         if (nutritionFoodReferenceServingAmountInput) nutritionFoodReferenceServingAmountInput.value = "1";
@@ -487,16 +538,22 @@
     }
 
     function renderNutritionFoodReferences() {
+        if (saveNutritionFoodReferenceBtn) saveNutritionFoodReferenceBtn.disabled = nutritionFoodReferenceReadOnly;
         if (!nutritionFoodReferenceList) return;
+        if (nutritionFoodReferenceReadOnly) {
+            nutritionFoodReferenceList.innerHTML = '<p class="nutrition-goals-warning" role="status">Saved food references cannot be changed safely. The original data has been preserved. Restore a valid backup or correct the data, then reload.</p>';
+            return;
+        }
         sortNutritionFoodReferences();
         if (!nutritionFoodReferences.length) {
             nutritionFoodReferenceList.innerHTML = "<p class=\"history-empty\">No food references yet.</p>";
             return;
         }
 
-        nutritionFoodReferenceList.innerHTML = nutritionFoodReferences.map(function (item) {
+        nutritionFoodReferenceList.innerHTML = nutritionFoodReferences.map(function (reference) {
+            const item = reference.view;
             const serving = item.serving.amount + " " + item.serving.unit;
-            return '<div class="nutrition-food-reference-row" data-food-reference-id="' + escapeHtml(item.id) + '">' +
+            return '<div class="nutrition-food-reference-row" data-food-reference-id="' + escapeHtml(reference.key) + '">' +
                 '<button type="button" class="nutrition-food-reference-toggle" aria-expanded="false">' +
                     '<span class="nutrition-food-reference-chevron" aria-hidden="true">▶</span>' +
                     '<span class="nutrition-food-reference-main"><strong>' + escapeHtml(item.name) + '</strong><span>' + escapeHtml(serving) + "</span></span>" +
@@ -526,32 +583,58 @@
     }
 
     function saveNutritionFoodReference() {
+        if (nutritionFoodReferenceReadOnly) return;
         const name = nutritionFoodReferenceNameInput ? nutritionFoodReferenceNameInput.value.trim() : "";
-        const amount = nutritionFoodReferenceServingAmountInput ? Number(nutritionFoodReferenceServingAmountInput.value) : NaN;
+        const amountText = nutritionFoodReferenceServingAmountInput ? nutritionFoodReferenceServingAmountInput.value : "";
         const unit = nutritionFoodReferenceServingUnitInput ? nutritionFoodReferenceServingUnitInput.value : "";
-        const calories = nutritionFoodReferenceCaloriesInput ? Number(nutritionFoodReferenceCaloriesInput.value) : NaN;
-        const protein = nutritionFoodReferenceProteinInput ? Number(nutritionFoodReferenceProteinInput.value) : NaN;
-        const carbs = nutritionFoodReferenceCarbsInput ? Number(nutritionFoodReferenceCarbsInput.value) : NaN;
+        const caloriesText = nutritionFoodReferenceCaloriesInput ? nutritionFoodReferenceCaloriesInput.value : "";
+        const proteinText = nutritionFoodReferenceProteinInput ? nutritionFoodReferenceProteinInput.value : "";
+        const carbsText = nutritionFoodReferenceCarbsInput ? nutritionFoodReferenceCarbsInput.value : "";
+        const values = [amountText, caloriesText, proteinText, carbsText].map(Number);
+        const amount = values[0];
+        const calories = values[1];
+        const protein = values[2];
+        const carbs = values[3];
 
         if (!name || !Number.isFinite(amount) || amount <= 0 || nutritionFoodReferenceServingUnits.indexOf(unit) < 0 ||
-            !Number.isFinite(calories) || calories < 0 || !Number.isFinite(protein) || protein < 0 || !Number.isFinite(carbs) || carbs < 0) {
-            alert("Enter a food name, serving, and non-negative nutrition values.");
+            [amountText, caloriesText, proteinText, carbsText].some(function (text, index) {
+                const numericKey = nutritionNumberKey(text);
+                return numericKey === null || numericKey !== nutritionNumberKey(values[index]);
+            })) {
+            window.alert("Enter a food name, serving, and precisely representable non-negative nutrition values.");
             return;
         }
 
-        const item = {
-            id: editingNutritionFoodReferenceId || createNutritionEntryId(),
-            name: name,
-            serving: { amount: amount, unit: unit },
-            calories: calories,
-            protein: protein,
-            carbs: carbs
-        };
-        const index = nutritionFoodReferences.findIndex(function (existing) { return existing.id === item.id; });
-        if (index >= 0) nutritionFoodReferences[index] = item;
-        else nutritionFoodReferences.push(item);
+        const references = nutritionFoodReferences.slice();
+        const index = references.findIndex(function (reference) { return reference.key === editingNutritionFoodReferenceKey; });
+        if (editingNutritionFoodReferenceKey !== null && index < 0) {
+            window.alert("This food reference is no longer available. Reload before making changes.");
+            return;
+        }
+        let original;
+        let key;
+        if (index >= 0) {
+            const existing = references[index];
+            original = { ...existing.original, serving: { ...existing.original.serving } };
+            key = existing.key;
+            if (name !== existing.view.name) original.name = name;
+            if (amount !== existing.view.serving.amount) original.serving.amount = amount;
+            if (unit !== existing.view.serving.unit) original.serving.unit = unit;
+            if (calories !== existing.view.calories) original.calories = calories;
+            if (protein !== existing.view.protein) original.protein = protein;
+            if (carbs !== existing.view.carbs) original.carbs = carbs;
+        } else {
+            original = {
+                id: createNutritionEntryId(), name: name, serving: { amount: amount, unit: unit },
+                calories: calories, protein: protein, carbs: carbs
+            };
+            key = String(nutritionFoodReferenceKeyCounter++);
+        }
+        const reference = { key: key, original: original, view: normalizeNutritionFoodReference(original) };
+        if (index >= 0) references[index] = reference;
+        else references.push(reference);
+        if (!saveNutritionFoodReferences(references)) return;
         sortNutritionFoodReferences();
-        saveNutritionFoodReferences();
         renderNutritionFoodReferences();
         resetNutritionFoodReferenceForm();
     }
@@ -2654,6 +2737,7 @@
         if (!nutritionReadOnly) {
             saveData("nutritionToday", nutritionToday);
         }
+        nutritionFoodReferences = loadNutritionFoodReferences();
         sortNutritionFoodReferences();
         renderTodaySummary();
         renderHistoryFramework();
@@ -2701,9 +2785,10 @@
             nutritionFoodReferenceList.addEventListener("click", function (event) {
                 const row = event.target.closest(".nutrition-food-reference-row");
                 if (!row) return;
-                const id = row.getAttribute("data-food-reference-id");
-                const item = nutritionFoodReferences.find(function (entry) { return entry.id === id; });
-                if (!item) return;
+                const key = row.getAttribute("data-food-reference-id");
+                const reference = nutritionFoodReferences.find(function (entry) { return entry.key === key; });
+                if (!reference) return;
+                const item = reference.view;
 
                 const toggle = event.target.closest(".nutrition-food-reference-toggle");
                 if (toggle) {
@@ -2721,7 +2806,8 @@
                 }
 
                 if (event.target.closest(".nutrition-food-reference-edit")) {
-                    editingNutritionFoodReferenceId = id;
+                    if (nutritionFoodReferenceReadOnly) return;
+                    editingNutritionFoodReferenceKey = key;
                     nutritionFoodReferenceNameInput.value = item.name;
                     nutritionFoodReferenceServingAmountInput.value = item.serving.amount;
                     nutritionFoodReferenceServingUnitInput.value = item.serving.unit;
@@ -2734,9 +2820,10 @@
                 }
 
                 if (event.target.closest(".nutrition-food-reference-delete")) {
+                    if (nutritionFoodReferenceReadOnly) return;
                     if (!window.confirm("Delete this food reference?\n\n" + item.name)) return;
-                    nutritionFoodReferences = nutritionFoodReferences.filter(function (entry) { return entry.id !== id; });
-                    saveNutritionFoodReferences();
+                    const references = nutritionFoodReferences.filter(function (entry) { return entry.key !== key; });
+                    if (!saveNutritionFoodReferences(references)) return;
                     renderNutritionFoodReferences();
                 }
             });
