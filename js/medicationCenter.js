@@ -211,6 +211,31 @@ function setAsNeededLastTakenHidden(name, hidden) {
     renderAsNeededMedicationHistory();
 }
 
+const AS_NEEDED_RECENT_VISIBLE_COUNT = 2;
+const AS_NEEDED_FAVORITES_KEY = "asNeededFavoriteMedications";
+let asNeededOlderLastTakenExpanded = false;
+
+function getAsNeededFavoriteNames() {
+    const stored = loadData(AS_NEEDED_FAVORITES_KEY, []);
+    if (!Array.isArray(stored)) {
+        return [];
+    }
+
+    return stored.map(normalizeAsNeededMedicationName).filter(Boolean);
+}
+
+function setAsNeededFavorite(name, favorite) {
+    const key = getAsNeededMedicationCompareKey(name);
+    const names = getAsNeededFavoriteNames().filter(function (favoriteName) {
+        return getAsNeededMedicationCompareKey(favoriteName) !== key;
+    });
+    if (favorite) {
+        names.push(normalizeAsNeededMedicationName(name));
+    }
+    saveData(AS_NEEDED_FAVORITES_KEY, names);
+    renderAsNeededMedicationHistory();
+}
+
 function normalizeAsNeededDoseQuantity(value, fallbackValue) {
     const quantity = Number(value);
     return Number.isFinite(quantity) && quantity > 0 ? quantity : fallbackValue;
@@ -1120,8 +1145,36 @@ function renderAsNeededMedicationHistory() {
     const hiddenMedicationNames = allMedicationNames.filter(function (name) {
         return hiddenNameKeys[getAsNeededMedicationCompareKey(name)];
     });
-    const visibleMedicationNames = allMedicationNames.filter(function (name) {
+    const unhiddenMedicationNames = allMedicationNames.filter(function (name) {
         return !hiddenNameKeys[getAsNeededMedicationCompareKey(name)];
+    });
+    const favoriteNameKeys = {};
+    getAsNeededFavoriteNames().forEach(function (favoriteName) {
+        favoriteNameKeys[getAsNeededMedicationCompareKey(favoriteName)] = true;
+    });
+    // Most recent first; entries without a valid date fall back to log order.
+    const byRecency = unhiddenMedicationNames.slice().sort(function (a, b) {
+        const left = latestByMedication[a];
+        const right = latestByMedication[b];
+        if (left.timestamp !== null && right.timestamp !== null && left.timestamp !== right.timestamp) {
+            return right.timestamp - left.timestamp;
+        }
+        if ((left.timestamp === null) !== (right.timestamp === null)) {
+            return left.timestamp === null ? 1 : -1;
+        }
+        return right.index - left.index;
+    });
+    const recentKeys = {};
+    byRecency.slice(0, AS_NEEDED_RECENT_VISIBLE_COUNT).forEach(function (name) {
+        recentKeys[getAsNeededMedicationCompareKey(name)] = true;
+    });
+    const isShownByDefault = function (name) {
+        const key = getAsNeededMedicationCompareKey(name);
+        return recentKeys[key] || favoriteNameKeys[key];
+    };
+    const visibleMedicationNames = byRecency.filter(isShownByDefault);
+    const olderMedicationNames = byRecency.filter(function (name) {
+        return !isShownByDefault(name);
     });
     const escapeLastTakenText = function (text) {
         return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -1146,10 +1199,7 @@ function renderAsNeededMedicationHistory() {
             "</div>"
         : "";
 
-    asNeededLastTakenDisplay.innerHTML =
-        "<h3 class=\"as-needed-history-heading\">As-Needed Medication History — Last Taken</h3>" +
-        emptyVisibleHtml +
-        visibleMedicationNames.map(function (medicationName) {
+    const renderLastTakenEntry = function (medicationName) {
         const latestRecord = latestByMedication[medicationName];
         const latest = latestRecord.entry;
         const historyIndex = latestRecord.index;
@@ -1157,18 +1207,36 @@ function renderAsNeededMedicationHistory() {
         const noteText = latest.note ? String(latest.note) : "";
         const isExpanded = getAsNeededMedicationCompareKey(medicationName) ===
             getAsNeededMedicationCompareKey(expandedAsNeededHistoryMedicationName);
+        const isFavorite = !!favoriteNameKeys[getAsNeededMedicationCompareKey(medicationName)];
 
         return "<div class=\"as-needed-entry" + (isExpanded ? " is-expanded" : "") + "\"><button type=\"button\" class=\"as-needed-history-toggle\" aria-expanded=\"" +
             (isExpanded ? "true" : "false") + "\" aria-label=\"" + (isExpanded ? "Collapse " : "Expand ") + medicationName +
-            "\"><strong>" + medicationName + "</strong><span class=\"as-needed-history-date\">Last taken: " + formatDateTime(latest.dateTime) +
+            "\"><strong>" + medicationName + "</strong>" +
+            (isFavorite ? "<span class=\"as-needed-favorite-badge\">★ Favorite</span>" : "") +
+            "<span class=\"as-needed-history-date\">Last taken: " + formatDateTime(latest.dateTime) +
             "</span><span class=\"as-needed-history-meta\">Dose: " + formatAsNeededDose(dose.quantity, dose.unit) + "</span>" +
             (noteText ? "<span class=\"as-needed-history-meta as-needed-history-note\">Note: " + noteText + "</span>" : "") +
             "<span class=\"as-needed-history-chevron\" aria-hidden=\"true\">›</span></button><div class=\"history-entry-actions\"><button type=\"button\" class=\"history-action-btn edit as-needed-edit-btn\" data-index=\"" +
-            historyIndex + "\">Edit</button><button type=\"button\" class=\"history-action-btn edit as-needed-hide-btn\" data-medication=\"" +
-            medicationName.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;") +
+            historyIndex + "\">Edit</button><button type=\"button\" class=\"history-action-btn edit as-needed-favorite-btn\" data-medication=\"" +
+            escapeLastTakenText(medicationName) + "\" data-favorite=\"" + (isFavorite ? "false" : "true") + "\">" +
+            (isFavorite ? "Remove Favorite" : "★ Favorite") + "</button><button type=\"button\" class=\"history-action-btn edit as-needed-hide-btn\" data-medication=\"" +
+            escapeLastTakenText(medicationName) +
             "\">Hide from Last Taken</button><button type=\"button\" class=\"history-action-btn delete medication-delete-btn as-needed-delete-btn\" data-index=\"" +
             historyIndex + "\" aria-label=\"Delete medication entry\">Delete Entry</button></div></div>";
-        }).join("") + hiddenGroupHtml;
+    };
+
+    const olderGroupHtml = olderMedicationNames.length
+        ? "<div class=\"as-needed-inactive-group as-needed-older-group" + (asNeededOlderLastTakenExpanded ? " is-expanded" : "") + "\">" +
+            "<button type=\"button\" class=\"as-needed-inactive-toggle as-needed-older-toggle\" aria-expanded=\"" +
+            (asNeededOlderLastTakenExpanded ? "true" : "false") + "\">Older medications (" + olderMedicationNames.length + ")</button>" +
+            (asNeededOlderLastTakenExpanded ? olderMedicationNames.map(renderLastTakenEntry).join("") : "") +
+            "</div>"
+        : "";
+
+    asNeededLastTakenDisplay.innerHTML =
+        "<h3 class=\"as-needed-history-heading\">As-Needed Medication History — Last Taken</h3>" +
+        emptyVisibleHtml +
+        visibleMedicationNames.map(renderLastTakenEntry).join("") + olderGroupHtml + hiddenGroupHtml;
 }
 
 function resetAsNeededMedicationForm() {
@@ -3139,6 +3207,22 @@ if (asNeededLastTakenDisplay) {
         if (hiddenToggle) {
             asNeededHiddenLastTakenExpanded = !asNeededHiddenLastTakenExpanded;
             renderAsNeededMedicationHistory();
+            return;
+        }
+
+        const olderToggle = event.target.closest(".as-needed-older-toggle");
+        if (olderToggle) {
+            asNeededOlderLastTakenExpanded = !asNeededOlderLastTakenExpanded;
+            renderAsNeededMedicationHistory();
+            return;
+        }
+
+        const favoriteButton = event.target.closest(".as-needed-favorite-btn");
+        if (favoriteButton) {
+            setAsNeededFavorite(
+                favoriteButton.getAttribute("data-medication"),
+                favoriteButton.getAttribute("data-favorite") === "true"
+            );
             return;
         }
 

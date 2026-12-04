@@ -1062,6 +1062,12 @@ header p {
 }
 
 #medicationCenterSection .briefing > .card > button#logAsNeededMedicationButton {
+    display: block;
+    width: 100%;
+    min-height: 58px;
+    margin: 12px 0 16px;
+    padding: 14px 16px;
+    font-size: 1.1rem;
     background: var(--accent);
     border: 1px solid var(--accent);
     color: #ffffff;
@@ -3116,16 +3122,52 @@ button.history-action-btn {
 }
 
 #asNeededMedicationContent .as-needed-history-toggle > strong {
-    font-size: 1.02rem;
+    font-size: 1.15rem;
+    font-weight: 700;
     line-height: 1.3;
 }
 
 #asNeededMedicationContent .as-needed-history-date {
     display: block;
-    color: var(--text);
-    font-size: 0.92rem;
-    font-weight: 600;
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 400;
     overflow-wrap: anywhere;
+}
+
+#asNeededMedicationContent .as-needed-favorite-badge {
+    color: var(--primary);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+#asNeededMedicationContent .as-needed-older-group {
+    margin-top: 10px;
+    padding: 0 10px;
+    border: 1px dashed #94a3b8;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+
+#asNeededMedicationContent .as-needed-older-group .as-needed-older-toggle {
+    min-height: 44px;
+    padding: 8px 28px 8px 0;
+    color: var(--text);
+    font-size: 0.95rem;
+}
+
+#asNeededMedicationContent .as-needed-older-group .as-needed-older-toggle::before {
+    content: "🕘 ";
+}
+
+#asNeededMedicationContent .as-needed-older-group .as-needed-older-toggle::after {
+    right: 0;
+    color: var(--primary);
+    font-size: 1.5rem;
+}
+
+#asNeededMedicationContent .as-needed-older-group.is-expanded {
+    padding-bottom: 6px;
 }
 
 #asNeededMedicationContent .as-needed-history-note {
