@@ -72,7 +72,16 @@
         fat: 0
     });
 
-    let nutritionHistory = loadData("nutritionHistory", []);
+    let nutritionHistoryRaw = localStorage.getItem("nutritionHistory");
+    let nutritionHistory = [];
+    if (nutritionHistoryRaw) {
+        try {
+            nutritionHistory = JSON.parse(nutritionHistoryRaw);
+        } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+            nutritionHistory = null;
+        }
+    }
     let nutritionDays = [];
     let activeNutritionDayKey = null;
     let lockedScrollTop = 0;
@@ -81,6 +90,10 @@
     let nutritionGoalsLiveRefreshTimer = null;
     let activeNutritionEntryId = null;
     let expandedNutritionEntryId = null;
+    let activeNutritionEditInitial = null;
+    let nutritionReadOnly = false;
+    let nutritionDegradedNotice = null;
+    let legacyNutritionMealOption = null;
     let nutritionEntryIdCounter = 0;
     const nutritionFoodReferenceStorageKey = "nutritionFoodReference";
     const nutritionFoodReferenceServingUnits = [
@@ -808,55 +821,7 @@
     function parseDateFromHistoryEntry(entry, fallbackDate, fallbackTime) {
         const dateValue = entry && entry.date !== undefined ? entry.date : fallbackDate;
         const timeValue = entry && entry.time !== undefined ? entry.time : fallbackTime;
-
-        if (dateValue instanceof Date && !Number.isNaN(dateValue.getTime())) {
-            return dateValue;
-        }
-
-        if (typeof dateValue === "number") {
-            const fromNumber = new Date(dateValue);
-            if (!Number.isNaN(fromNumber.getTime())) {
-                return fromNumber;
-            }
-        }
-
-        const dateText = dateValue ? String(dateValue).trim() : "";
-        const timeText = timeValue ? String(timeValue).trim() : "";
-
-        if (dateText) {
-            const usParts = dateText.split("/");
-            if (usParts.length === 3) {
-                const month = Number(usParts[0]);
-                const day = Number(usParts[1]);
-                const year = Number(usParts[2]);
-                if (!Number.isNaN(month) && !Number.isNaN(day) && !Number.isNaN(year)) {
-                    const usDate = new Date(year, month - 1, day);
-                    if (!Number.isNaN(usDate.getTime())) {
-                        return usDate;
-                    }
-                }
-            }
-
-            const isoParts = dateText.split("-");
-            if (isoParts.length === 3) {
-                const year = Number(isoParts[0]);
-                const month = Number(isoParts[1]);
-                const day = Number(isoParts[2]);
-                if (!Number.isNaN(year) && !Number.isNaN(month) && !Number.isNaN(day)) {
-                    const isoDate = new Date(year, month - 1, day);
-                    if (!Number.isNaN(isoDate.getTime())) {
-                        return isoDate;
-                    }
-                }
-            }
-
-            const fallback = timeText ? new Date(dateText + " " + timeText) : new Date(dateText);
-            if (!Number.isNaN(fallback.getTime())) {
-                return fallback;
-            }
-        }
-
-        return null;
+        return parseNutritionDate(dateValue, timeValue);
     }
 
     function toDayKey(dateObj) {
@@ -986,42 +951,63 @@
         return "nutrition-entry-" + Date.now() + "-" + nutritionEntryIdCounter;
     }
 
-    function normalizeSavedNutritionHistory(rawHistory) {
-        if (!Array.isArray(rawHistory)) {
-            return [];
+    function getNutritionGroupChildren(entry) {
+        if (!entry || typeof entry !== "object") return null;
+        const keys = ["foodEntries", "entries", "foods"];
+        for (let index = 0; index < keys.length; index += 1) {
+            if (Array.isArray(entry[keys[index]])) return entry[keys[index]];
+        }
+        return null;
+    }
+
+    function isNutritionHistoryStoredSafely() {
+        return isValidNutritionHistory(nutritionHistory) &&
+            !(nutritionHistoryRaw && (hasUnsafeJsonNumbers(nutritionHistoryRaw) ||
+                hasDuplicateJsonKeys(nutritionHistoryRaw)));
+    }
+
+    function nutritionHistoryIsSafe() {
+        if (localStorage.getItem("nutritionHistory") !== nutritionHistoryRaw) {
+            window.alert("Nutrition history changed outside this page. Reload before making changes; no nutrition history was changed.");
+            return false;
+        }
+        if (isNutritionHistoryStoredSafely()) {
+            return true;
+        }
+        window.alert("Nutrition history cannot be changed safely. Its existing data has been preserved.");
+        return false;
+    }
+
+    function getNutritionRecords() {
+        return Array.isArray(nutritionHistory) ? nutritionHistory : [];
+    }
+
+    // In read-only mode, records that fail validation are left untouched and excluded from calculations.
+    function isNutritionRecordUsable(record) {
+        return !nutritionReadOnly || isValidNutritionRecord(record);
+    }
+
+    function showNutritionDegradedNotice() {
+        if (!nutritionCard || nutritionDegradedNotice) {
+            return;
         }
 
-        return rawHistory
-            .map(function (entry) {
-                const normalizedEntry = normalizeFoodEntry(entry, null);
-                if (!normalizedEntry.description || !normalizedEntry.dayKey) {
-                    return null;
-                }
-
-                const savedEntry = {
-                    id: normalizedEntry.id || createNutritionEntryId(),
-                    description: normalizedEntry.description,
-                    calories: roundNutritionValue(normalizedEntry.calories),
-                    protein: roundNutritionValue(normalizedEntry.protein),
-                    carbs: roundNutritionValue(normalizedEntry.carbs),
-                    fat: roundNutritionValue(normalizedEntry.fat),
-                    date: normalizedEntry.dayKey,
-                    time: entry && entry.time ? String(entry.time) : ""
-                };
-
-                if (normalizedEntry.notes) {
-                    savedEntry.note = normalizedEntry.notes;
-                }
-
-                if (normalizedEntry.meal) {
-                    savedEntry.meal = normalizedEntry.meal;
-                }
-
-                return savedEntry;
-            })
-            .filter(function (entry) {
-                return !!entry;
-            });
+        const invalidCount = getNutritionRecords().filter(function (record) {
+            return !isValidNutritionRecord(record);
+        }).length;
+        const notice = document.createElement("p");
+        notice.id = "nutritionDegradedNotice";
+        notice.className = "nutrition-goals-warning";
+        notice.setAttribute("role", "status");
+        notice.textContent = (invalidCount > 0
+            ? invalidCount + (invalidCount === 1
+                ? " saved nutrition entry could not be validated and is"
+                : " saved nutrition entries could not be validated and are") +
+                " excluded from totals. "
+            : "Saved nutrition history contains values that cannot be preserved safely. ") +
+            "Nothing was changed. Logging, editing, and deleting nutrition entries is turned off.";
+        nutritionCard.appendChild(notice);
+        nutritionDegradedNotice = notice;
     }
 
     function normalizeFoodEntry(entry, parentEntry) {
@@ -1039,10 +1025,10 @@
             description: normalizeFoodDescription(source),
             meal: normalizeFoodMeal(source),
             time: source.time !== undefined ? String(source.time).trim() : "",
-            calories: getNumberFromKeys(source, ["calories", "kcal"]),
-            protein: getNumberFromKeys(source, ["protein", "proteinG", "protein_g"]),
-            carbs: getNumberFromKeys(source, ["carbs", "carbohydrates", "carbohydrate", "carbsG", "carbohydratesG"]),
-            fat: getNumberFromKeys(source, ["fat", "fatG", "fats"]),
+            calories: getNumberFromKeys(source, NUTRITION_NUTRIENT_ALIASES.calories),
+            protein: getNumberFromKeys(source, NUTRITION_NUTRIENT_ALIASES.protein),
+            carbs: getNumberFromKeys(source, NUTRITION_NUTRIENT_ALIASES.carbs),
+            fat: getNumberFromKeys(source, NUTRITION_NUTRIENT_ALIASES.fat),
             notes: normalizeFoodNotes(source)
         };
     }
@@ -1074,12 +1060,17 @@
     }
 
     function buildNutritionDayHistory() {
-        const rawHistory = Array.isArray(nutritionHistory) ? nutritionHistory : [];
+        const rawHistory = getNutritionRecords();
         const dayMap = {};
 
         rawHistory.forEach(function (rawEntry, index) {
+            if (!isNutritionRecordUsable(rawEntry)) {
+                return;
+            }
+
             const normalizedEntries = extractFoodEntries(rawEntry);
             normalizedEntries.forEach(function (entry, entryIndex) {
+                entry.actionKey = index + ":" + (getNutritionGroupChildren(rawEntry) ? entryIndex : -1);
                 const fallbackKey = "unknown-" + index + "-" + entryIndex;
                 const dayKey = entry.dayKey || fallbackKey;
 
@@ -1139,16 +1130,18 @@
             fat: 0
         };
 
-        nutritionHistory.forEach(function (entry) {
-            const normalizedEntry = normalizeFoodEntry(entry, null);
-            if (normalizedEntry.dayKey !== todayKey) {
+        getNutritionRecords().forEach(function (entry) {
+            if (!isNutritionRecordUsable(entry)) {
                 return;
             }
 
-            totals.calories += getNumber(normalizedEntry.calories);
-            totals.protein += getNumber(normalizedEntry.protein);
-            totals.carbs += getNumber(normalizedEntry.carbs);
-            totals.fat += getNumber(normalizedEntry.fat);
+            extractFoodEntries(entry).forEach(function (normalizedEntry) {
+                if (normalizedEntry.dayKey !== todayKey) return;
+                totals.calories += getNumber(normalizedEntry.calories);
+                totals.protein += getNumber(normalizedEntry.protein);
+                totals.carbs += getNumber(normalizedEntry.carbs);
+                totals.fat += getNumber(normalizedEntry.fat);
+            });
         });
 
         nutritionToday = {
@@ -1159,15 +1152,32 @@
         };
     }
 
-    function saveNutritionData() {
-        saveData("nutritionHistory", nutritionHistory);
-        saveData("nutritionToday", nutritionToday);
+    function saveNutritionData(candidate, action) {
+        if (!nutritionHistoryIsSafe()) return false;
+        if (!isValidNutritionHistory(candidate)) {
+            window.alert("The entered nutrition values cannot be preserved safely.");
+            return false;
+        }
+        const raw = JSON.stringify(candidate);
+        try {
+            localStorage.setItem("nutritionHistory", raw);
+        } catch (error) {
+            window.alert("The food entry was not " + action + ". Nutrition history was not changed. Please try again.");
+            return false;
+        }
+
+        nutritionHistoryRaw = raw;
+        nutritionHistory = candidate;
+        rebuildNutritionTodayFromHistory();
+        try {
+            saveData("nutritionToday", nutritionToday);
+        } catch (error) {
+            window.alert("The food entry was " + action + ", but Today totals could not be saved. Refresh the page to update them.");
+        }
+        return true;
     }
 
     function refreshNutritionData() {
-        nutritionHistory = normalizeSavedNutritionHistory(loadData("nutritionHistory", nutritionHistory));
-        rebuildNutritionTodayFromHistory();
-        saveNutritionData();
         renderTodaySummary();
 
         if (nutritionHistorySection && nutritionHistorySection.style.display === "block") {
@@ -2156,7 +2166,7 @@
 
         const entryHtml = dayData.entries
             .map(function (entry) {
-                const isExpanded = entry.id === expandedNutritionEntryId;
+                const isExpanded = entry.actionKey === expandedNutritionEntryId;
                 const formattedTime = formatNutritionEntryTime(entry);
                 const metaText = formattedTime && entry.meal
                     ? formattedTime + " · " + entry.meal
@@ -2172,7 +2182,7 @@
                     : "";
 
                 return '<div class="nutrition-day-detail-entry">' +
-                    '<button type="button" class="nutrition-day-detail-toggle" aria-expanded="' + (isExpanded ? "true" : "false") + '" data-entry-id="' + escapeHtml(entry.id) + '">' +
+                    '<button type="button" class="nutrition-day-detail-toggle" aria-expanded="' + (isExpanded ? "true" : "false") + '" data-entry-id="' + escapeHtml(entry.actionKey) + '">' +
                         metaHtml +
                         '<span class="nutrition-day-detail-description">' + escapeHtml(entry.description) + "</span>" +
                         '<span class="nutrition-day-detail-chevron" aria-hidden="true">' + (isExpanded ? "⌄" : "›") + "</span>" +
@@ -2186,10 +2196,11 @@
                         "</div>" +
                         mealHtml +
                         notesHtml +
+                        (nutritionReadOnly ? "" :
                         '<div class="nutrition-day-detail-actions">' +
-                            '<button type="button" class="nutrition-entry-edit-button history-entry-action edit" data-entry-id="' + escapeHtml(entry.id) + '">Edit</button>' +
-                            '<button type="button" class="nutrition-entry-delete-button history-entry-action delete" data-entry-id="' + escapeHtml(entry.id) + '">Delete</button>' +
-                        "</div>" +
+                            '<button type="button" class="nutrition-entry-edit-button history-entry-action edit" data-entry-id="' + escapeHtml(entry.actionKey) + '">Edit</button>' +
+                            '<button type="button" class="nutrition-entry-delete-button history-entry-action delete" data-entry-id="' + escapeHtml(entry.actionKey) + '">Delete</button>' +
+                        "</div>") +
                     "</div>" +
                 "</div>";
             })
@@ -2257,6 +2268,10 @@
     }
 
     function resetNutritionForm() {
+        if (legacyNutritionMealOption) {
+            legacyNutritionMealOption.remove();
+            legacyNutritionMealOption = null;
+        }
         if (nutritionDescriptionInput) nutritionDescriptionInput.value = "";
         if (nutritionMealInput) nutritionMealInput.value = "";
         if (nutritionCaloriesInput) nutritionCaloriesInput.value = "";
@@ -2272,17 +2287,43 @@
         }
     }
 
-    function populateNutritionForm(entry) {
+    function getRawNutritionValue(entry, metric) {
+        const key = NUTRITION_NUTRIENT_ALIASES[metric].find(function (alias) {
+            return Object.prototype.hasOwnProperty.call(entry, alias);
+        });
+        return key ? entry[key] : 0;
+    }
+
+    function getNutritionInputValue(entry, metric) {
+        return String(getRawNutritionValue(entry, metric)).trim()
+            .replace(/^\+/, "")
+            .replace(/\.(?=[eE]|$)/, ".0");
+    }
+
+    function populateNutritionForm(entry, storedEntry) {
         if (!entry) {
             return;
         }
 
+        if (legacyNutritionMealOption) {
+            legacyNutritionMealOption.remove();
+            legacyNutritionMealOption = null;
+        }
         if (nutritionDescriptionInput) nutritionDescriptionInput.value = entry.description || "";
-        if (nutritionMealInput) nutritionMealInput.value = entry.meal || "";
-        if (nutritionCaloriesInput) nutritionCaloriesInput.value = entry.calories === undefined ? "" : entry.calories;
-        if (nutritionProteinInput) nutritionProteinInput.value = entry.protein === undefined ? "" : entry.protein;
-        if (nutritionCarbsInput) nutritionCarbsInput.value = entry.carbs === undefined ? "" : entry.carbs;
-        if (nutritionFatInput) nutritionFatInput.value = entry.fat === undefined ? "" : entry.fat;
+        if (nutritionMealInput) {
+            const meal = entry.meal || "";
+            if (meal && !Array.from(nutritionMealInput.options).some(function (option) { return option.value === meal; })) {
+                legacyNutritionMealOption = document.createElement("option");
+                legacyNutritionMealOption.value = meal;
+                legacyNutritionMealOption.textContent = meal;
+                nutritionMealInput.appendChild(legacyNutritionMealOption);
+            }
+            nutritionMealInput.value = meal;
+        }
+        if (nutritionCaloriesInput) nutritionCaloriesInput.value = getNutritionInputValue(storedEntry, "calories");
+        if (nutritionProteinInput) nutritionProteinInput.value = getNutritionInputValue(storedEntry, "protein");
+        if (nutritionCarbsInput) nutritionCarbsInput.value = getNutritionInputValue(storedEntry, "carbs");
+        if (nutritionFatInput) nutritionFatInput.value = getNutritionInputValue(storedEntry, "fat");
         if (nutritionDateInput) nutritionDateInput.value = entry.dayKey || getCurrentDateInputValue();
         if (nutritionTimeInput) nutritionTimeInput.value = entry.time || "";
         if (nutritionNoteInput) nutritionNoteInput.value = entry.notes || "";
@@ -2319,7 +2360,7 @@
     }
 
     function openNutritionLog() {
-        if (!nutritionLogModal) {
+        if (!nutritionLogModal || nutritionReadOnly) {
             return;
         }
 
@@ -2343,18 +2384,56 @@
         }
     }
 
-    function openNutritionEntryEditor(entryId) {
-        const entry = nutritionHistory.find(function (historyEntry) {
-            return historyEntry.id === entryId;
-        });
+    function findNutritionEntry(actionKey) {
+        const match = /^(\d+):(-?\d+)$/.exec(actionKey);
+        if (!match) return null;
+        const index = Number(match[1]);
+        const childIndex = Number(match[2]);
+        const parent = nutritionHistory[index];
+        if (!parent) return null;
+        const children = getNutritionGroupChildren(parent);
+        if (childIndex === -1 && !children) return { entry: parent, index: index };
+        if (children && childIndex >= 0 && childIndex < children.length) {
+            return { entry: children[childIndex], parent: parent, children: children, parentIndex: index, index: childIndex };
+        }
+        return null;
+    }
 
-        if (!entry || !nutritionLogModal) {
+    function nutritionHistoryWithEntryChange(found, updated) {
+        const candidate = nutritionHistory.slice();
+        if (found.children) {
+            const groupKey = ["foodEntries", "entries", "foods"].find(function (key) {
+                return found.parent[key] === found.children;
+            });
+            const parent = { ...found.parent, [groupKey]: found.children.slice() };
+            if (updated === null) parent[groupKey].splice(found.index, 1);
+            else parent[groupKey][found.index] = updated;
+            candidate[found.parentIndex] = parent;
+        } else if (updated === null) {
+            candidate.splice(found.index, 1);
+        } else {
+            candidate[found.index] = updated;
+        }
+        return candidate;
+    }
+
+    function openNutritionEntryEditor(entryId) {
+        const found = nutritionReadOnly ? null : findNutritionEntry(entryId);
+
+        if (!found || !nutritionLogModal) {
             return;
         }
 
         closeNutritionDayDetailModal();
         activeNutritionEntryId = entryId;
-        populateNutritionForm(normalizeFoodEntry(entry, null));
+        populateNutritionForm(normalizeFoodEntry(found.entry, found.parent), found.entry);
+        activeNutritionEditInitial = {
+            description: nutritionDescriptionInput ? nutritionDescriptionInput.value.trim() : "",
+            meal: nutritionMealInput ? nutritionMealInput.value.trim() : "",
+            date: nutritionDateInput ? nutritionDateInput.value : "",
+            time: nutritionTimeInput ? nutritionTimeInput.value.trim() : "",
+            note: nutritionNoteInput ? nutritionNoteInput.value.trim() : ""
+        };
         const title = nutritionLogModal.querySelector("h2");
         if (title) {
             title.textContent = "Edit Food Entry";
@@ -2377,6 +2456,7 @@
             unlockNutritionModalBackgroundScroll();
         }
         activeNutritionEntryId = null;
+        activeNutritionEditInitial = null;
     }
 
     function createNutritionEntryFromForm() {
@@ -2390,6 +2470,8 @@
         const enteredTime = nutritionTimeInput ? nutritionTimeInput.value.trim() : "";
         const note = nutritionNoteInput ? nutritionNoteInput.value.trim() : "";
         const isEditing = !!activeNutritionEntryId;
+        const found = isEditing ? findNutritionEntry(activeNutritionEntryId) : null;
+        const preservePrecision = !!found;
 
         if (!description) {
             alert("Please enter a food description.");
@@ -2409,12 +2491,24 @@
             return null;
         }
 
+        const nutrientValues = { calories: calories, protein: protein, carbs: carbs, fat: fat || "0" };
+        if (Object.keys(nutrientValues).some(function (metric) {
+            const value = nutrientValues[metric];
+            const unchanged = found &&
+                nutritionNumberKey(value) === nutritionNumberKey(getRawNutritionValue(found.entry, metric));
+            return nutritionNumberKey(value) === null ||
+                (preservePrecision && !unchanged && hasUnsafeJsonNumbers(value));
+        })) {
+            window.alert("The entered nutrition values cannot be preserved safely.");
+            return null;
+        }
+
         const entry = {
             description: description,
-            calories: roundNutritionValue(getNumber(calories)),
-            protein: roundNutritionValue(getNumber(protein)),
-            carbs: roundNutritionValue(getNumber(carbs)),
-            fat: roundNutritionValue(getNumber(fat || 0)),
+            calories: preservePrecision ? getNumber(calories) : roundNutritionValue(getNumber(calories)),
+            protein: preservePrecision ? getNumber(protein) : roundNutritionValue(getNumber(protein)),
+            carbs: preservePrecision ? getNumber(carbs) : roundNutritionValue(getNumber(carbs)),
+            fat: preservePrecision ? getNumber(fat || 0) : roundNutritionValue(getNumber(fat || 0)),
             date: date,
             time: isEditing ? enteredTime : (enteredTime || getCurrentTimeValue())
         };
@@ -2431,50 +2525,57 @@
     }
 
     function addNutritionEntry(entry) {
+        if (!nutritionHistoryIsSafe()) return false;
         entry.id = entry.id || createNutritionEntryId();
-        nutritionHistory.push(entry);
-        nutritionHistory = normalizeSavedNutritionHistory(nutritionHistory);
-        rebuildNutritionTodayFromHistory();
-        saveNutritionData();
+        return saveNutritionData(nutritionHistory.concat([entry]), "saved");
     }
 
     function updateNutritionEntry(entry) {
-        const entryIndex = nutritionHistory.findIndex(function (historyEntry) {
-            return historyEntry.id === activeNutritionEntryId;
+        if (!nutritionHistoryIsSafe()) return false;
+        const found = findNutritionEntry(activeNutritionEntryId);
+        if (!found) return false;
+        const updated = { ...found.entry };
+        ["description", "time"].forEach(function (key) {
+            if (entry[key] !== activeNutritionEditInitial[key]) updated[key] = entry[key];
         });
-
-        if (entryIndex === -1) {
-            return false;
+        Object.keys(NUTRITION_NUTRIENT_ALIASES).forEach(function (metric) {
+            const input = {
+                calories: nutritionCaloriesInput, protein: nutritionProteinInput,
+                carbs: nutritionCarbsInput, fat: nutritionFatInput
+            }[metric];
+            const inputValue = input && input.value.trim() ? input.value.trim() : "0";
+            if (nutritionNumberKey(inputValue) === nutritionNumberKey(getRawNutritionValue(found.entry, metric))) return;
+            const aliases = NUTRITION_NUTRIENT_ALIASES[metric].filter(function (key) {
+                return Object.prototype.hasOwnProperty.call(updated, key);
+            });
+            (aliases.length ? aliases : [metric]).forEach(function (key) {
+                updated[key] = entry[metric];
+            });
+        });
+        if (nutritionDateInput && nutritionDateInput.value !== activeNutritionEditInitial.date) updated.date = entry.date;
+        if ((entry.note || "") !== activeNutritionEditInitial.note) {
+            const key = Object.prototype.hasOwnProperty.call(updated, "note") ? "note" :
+                Object.prototype.hasOwnProperty.call(updated, "notes") ? "notes" : "note";
+            updated[key] = entry.note || "";
         }
-
-        entry.id = activeNutritionEntryId;
-        entry.time = nutritionHistory[entryIndex].time || entry.time;
-        nutritionHistory[entryIndex] = entry;
-        nutritionHistory = normalizeSavedNutritionHistory(nutritionHistory);
-        rebuildNutritionTodayFromHistory();
-        saveNutritionData();
-        return true;
+        if ((entry.meal || "") !== activeNutritionEditInitial.meal) {
+            const key = Object.prototype.hasOwnProperty.call(updated, "meal") ? "meal" :
+                Object.prototype.hasOwnProperty.call(updated, "mealCategory") ? "mealCategory" : "meal";
+            updated[key] = entry.meal || "";
+        }
+        return saveNutritionData(nutritionHistoryWithEntryChange(found, updated), "saved");
     }
 
     function deleteNutritionEntry(entryId) {
-        const entryIndex = nutritionHistory.findIndex(function (entry) {
-            return entry.id === entryId;
-        });
-
-        if (entryIndex === -1) {
-            return;
-        }
-
-        const entry = nutritionHistory[entryIndex];
-        const description = entry.description || "this food entry";
+        if (nutritionReadOnly || !nutritionHistoryIsSafe()) return;
+        const found = findNutritionEntry(entryId);
+        if (!found) return;
+        const description = normalizeFoodDescription(found.entry);
         if (!window.confirm("Delete this food entry?\n\nThis will remove \"" + description + "\" from your nutrition log.")) {
             return;
         }
 
-        nutritionHistory.splice(entryIndex, 1);
-        nutritionHistory = normalizeSavedNutritionHistory(nutritionHistory);
-        rebuildNutritionTodayFromHistory();
-        saveNutritionData();
+        if (!saveNutritionData(nutritionHistoryWithEntryChange(found, null), "deleted")) return;
         refreshNutritionData();
 
         if (activeNutritionDayKey) {
@@ -2574,9 +2675,15 @@
             return;
         }
 
-        nutritionHistory = normalizeSavedNutritionHistory(nutritionHistory);
+        nutritionReadOnly = !isNutritionHistoryStoredSafely();
         rebuildNutritionTodayFromHistory();
-        saveNutritionData();
+        if (!nutritionReadOnly) {
+            try {
+                saveData("nutritionToday", nutritionToday);
+            } catch (error) {
+                window.alert("Today totals were recalculated but could not be saved. Nutrition history was not changed.");
+            }
+        }
         nutritionFoodReferences = loadNutritionFoodReferences();
         sortNutritionFoodReferences();
         renderTodaySummary();
@@ -2594,6 +2701,13 @@
 
         if (nutritionLogFoodButton) {
             nutritionLogFoodButton.addEventListener("click", openNutritionLog);
+            if (nutritionReadOnly) {
+                nutritionLogFoodButton.disabled = true;
+            }
+        }
+
+        if (nutritionReadOnly) {
+            showNutritionDegradedNotice();
         }
 
         if (nutritionFoodReferenceButton) {
@@ -2675,9 +2789,9 @@
 
                 const isEditing = !!activeNutritionEntryId;
                 if (isEditing) {
-                    updateNutritionEntry(entry);
+                    if (!updateNutritionEntry(entry)) return;
                 } else {
-                    addNutritionEntry(entry);
+                    if (!addNutritionEntry(entry)) return;
                 }
                 closeNutritionLogModal();
                 resetNutritionForm();
@@ -2952,7 +3066,8 @@
 
     window.nutritionStatisticsData = {
         getHistoryEntries: function () {
-            return (Array.isArray(nutritionHistory) ? nutritionHistory : [])
+            return getNutritionRecords()
+                .filter(isNutritionRecordUsable)
                 .reduce(function (entries, rawEntry) {
                     return entries.concat(extractFoodEntries(rawEntry));
                 }, [])

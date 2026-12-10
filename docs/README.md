@@ -91,6 +91,22 @@ Future versions may incorporate additional technologies as the project grows.
 
 ---
 
+## Backup and Restore
+
+Version 2 backups contain 33 storage sections, preserving exact stored values
+and whether each section was absent. Restoring one replaces present sections
+and removes sections marked absent. Earlier Version 2 backups contain 32
+sections; they restore those sections while leaving favorite medications
+unchanged. Version 1 backups restore their original 22 categories and leave
+newer categories and compatibility profiles unchanged.
+
+Restore validates the backup before writing and attempts to roll back changes
+if a write fails. It warns if recovery is incomplete. After restore, the app
+reloads and may recalculate derived values such as today's Nutrition totals.
+Backups can contain sensitive personal information; store them securely.
+
+---
+
 ## Project Documentation
 
 Project documentation is maintained separately to keep the codebase organized.
