@@ -975,6 +975,10 @@ function clearMedicationPeriodSettleTimers() {
 }
 
 function scrollMedicationCenterTo(targetElement, options) {
+    if (window.restoringDashboardView) {
+        return;
+    }
+
     const elementToScroll =
         targetElement || document.getElementById("medicationCenterSection");
 

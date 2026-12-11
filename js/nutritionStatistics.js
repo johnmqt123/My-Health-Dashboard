@@ -301,7 +301,9 @@
         section.hidden = false;
         setCustomVisibility();
         render();
-        section.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (!window.restoringDashboardView) {
+            section.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
     }
 
     function closeStatistics() {
